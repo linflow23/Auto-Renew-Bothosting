@@ -361,6 +361,38 @@ def get_expiry_from_dom(sb) -> str:
             pass
     return None
 
+# 提取失败时的现场诊断：dump 页面上所有疑似日期/到期相关元素
+EXPIRY_DIAG_JS = """
+var out = [];
+out.push('URL: ' + location.href);
+out.push('TITLE: ' + document.title);
+var sels = '[class*="st-meta"], [class*="expir"], [class*="Expir"], [class*="renew"], [class*="Renew"]';
+var els = document.querySelectorAll(sels);
+out.push('matched elements: ' + els.length);
+for (var i = 0; i < Math.min(els.length, 15); i++) {
+    var e = els[i];
+    var r = e.getBoundingClientRect();
+    out.push('--- ' + e.tagName + ' class=' + (e.className || '') +
+        ' vis=' + (r.width > 0 && r.height > 0) +
+        ' text=' + (e.textContent || '').trim().slice(0, 200));
+}
+return out.join('\\n');
+"""
+
+def diag_expiry(sb):
+    try:
+        snap = sb.execute_script(EXPIRY_DIAG_JS)
+    except Exception as e:
+        snap = f"execute_script failed: {e}"
+    for line in str(snap).splitlines():
+        logger.info("   [expiry-diag] " + line)
+    try:
+        text = sb.get_page_text() or ""
+        hits = re.findall(DATE_RE, text)
+        logger.info(f"   [expiry-diag] page_text date-like matches: {hits[:10]}")
+    except Exception as e:
+        logger.info(f"   [expiry-diag] page_text scan failed: {e}")
+
 # 主流程
 def main():
     logger.info("#" * 25)
@@ -458,6 +490,7 @@ def main():
             logger.info(f"📅 当前到期日期: {current_expiry}")
         else:
             logger.info("⚠️ 未能提取当前到期日期")
+            diag_expiry(sb)
 
         # 寻找外部续期按钮（兼容中英文：按 class 定位，文本+title 做关键词匹配）
         outer_renew_selector = None
