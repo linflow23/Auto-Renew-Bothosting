@@ -3,6 +3,9 @@
 
 import os, re, sys, time, random, requests, subprocess,ctypes
 from seleniumbase import SB
+from loguru import logger
+from dotenv import load_dotenv
+load_dotenv()
 
 # 环境变量配置(可以直接私库在双引号里填写)
 EMAIL         = os.environ.get("EMAIL") or ""           # 邮箱必填，登录和通知使用
@@ -13,20 +16,20 @@ TG_BOT_TOKEN  = os.environ.get("TG_BOT_TOKEN") or ""    # TG bot token
 BASE_URL = "https://bot-hosting.net"
 
 if not (EMAIL and PASSWORD):
-    print("ℹ️ 未配置 EMAIL 和 PASSWORD,脚本终止。")
+    logger.info("ℹ️ 未配置 EMAIL 和 PASSWORD,脚本终止。")
     sys.exit(1)
 
 # 发送tg通知
 def send_telegram_message(message: str):
     if not TG_BOT_TOKEN or not TG_CHAT_ID:
-        print("⚠️ Telegram 未配置，跳过通知")
+        logger.info("⚠️ Telegram 未配置，跳过通知")
         return
     url = f"https://api.telegram.org/bot{TG_BOT_TOKEN}/sendMessage"
     try:
         requests.post(url, json={"chat_id": TG_CHAT_ID, "text": message}, timeout=10)
-        print("✅ Telegram 通知已发送")
+        logger.info("✅ Telegram 通知已发送")
     except Exception as e:
-        print(f"❌ Telegram 发送失败: {e}")
+        logger.info(f"❌ Telegram 发送失败: {e}")
 
 # 通知格式
 def format_notification(status: str, extra: str = "", error: str = "", expiry_date: str = "") -> str:
@@ -93,10 +96,10 @@ def diag_turnstile_dom(sb, errors=None):
         return out.join('\\n');
     """, "")
     for line in str(snap).splitlines():
-        print("   [diag] " + line)
+        logger.info("   [diag] " + line)
     if errors:
         for err in errors:
-            print("   [diag][exec-error] " + str(err)[:200])
+            logger.info("   [diag][exec-error] " + str(err)[:200])
 
 #  页面注入脚本
 # Turnstile token（官方 JS 接口 或 表单隐藏域），未通过时为空串
@@ -211,7 +214,7 @@ def _click_turnstile(sb, locate_timeout=10) -> bool:
             break
         time.sleep(1)
     if not coords:
-        print("⚠️ 无法定位 Turnstile 坐标, 打印现场诊断:")
+        logger.info("⚠️ 无法定位 Turnstile 坐标, 打印现场诊断:")
         diag_turnstile_dom(sb, errors)
         return False
 
@@ -223,12 +226,12 @@ def _click_turnstile(sb, locate_timeout=10) -> bool:
         bar = int(parts[2] or 800) - int(parts[3] or 768)
         ax = int(coords["cx"]) + sx
         ay = int(coords["cy"]) + sy + bar
-        print(f"🖱️ 底层点击 Turnstile ({ax}, {ay})")
+        logger.info(f"🖱️ 底层点击 Turnstile ({ax}, {ay})")
         _xdotool_click(ax, ay)
         time.sleep(3)
         return True
     except Exception as e:
-        print(f"⚠️ 底层点击失败: {e}")
+        logger.info(f"⚠️ 底层点击失败: {e}")
         return False
 
 def click_turnstile(sb) -> bool:
@@ -238,19 +241,19 @@ def click_turnstile(sb) -> bool:
     if coords:
         try:
             if hasattr(sb, "cdp") and hasattr(sb.cdp, "gui_click_x_y"):
-                print(f"🖱️ 坐标点击 Turnstile ({coords['cx']},{coords['cy']})")
+                logger.info(f"🖱️ 坐标点击 Turnstile ({coords['cx']},{coords['cy']})")
                 sb.cdp.gui_click_x_y(int(coords["cx"]), int(coords["cy"]))
                 return True
         except Exception as e:
-            print(f"⚠️ 坐标点击失败: {e}")
+            logger.info(f"⚠️ 坐标点击失败: {e}")
     try:
         if hasattr(sb, "cdp") and hasattr(sb.cdp, "click_captcha"):
-            print("🖱️ 兜底调用cdp点击 ...")
+            logger.info("🖱️ 兜底调用cdp点击 ...")
             sb.cdp.click_captcha()
             return True
-        print("⚠️ 当前 SeleniumBase 版本无 sb.cdp.click_captcha")
+        logger.info("⚠️ 当前 SeleniumBase 版本无 sb.cdp.click_captcha")
     except Exception as e:
-        print(f"⚠️ click_captcha 出错: {e}")
+        logger.info(f"⚠️ click_captcha 出错: {e}")
     return False
 
 def solve_turnstile(sb, timeout=90, tag="Turnstile", first_wait=8) -> bool:
@@ -262,20 +265,20 @@ def solve_turnstile(sb, timeout=90, tag="Turnstile", first_wait=8) -> bool:
     clicks = 0
     while time.time() < deadline:
         if turnstile_token(sb):
-            print(f"✅ {tag}已通过(已获取 token)")
+            logger.info(f"✅ {tag}已通过(已获取 token)")
             return True
         if time.time() >= next_click:
             clicks += 1
-            print(f"🖱️ 第 {clicks} 次点击 Turnstile 验证框...")
+            logger.info(f"🖱️ 第 {clicks} 次点击 Turnstile 验证框...")
             click_turnstile(sb)
             next_click = time.time() + 10 + random.uniform(0, 3)
         time.sleep(2)
     ok = bool(turnstile_token(sb))
-    print(f"{'✅' if ok else '❌'} {tag}{'已通过' if ok else '未通过'}")
+    logger.info(f"{'✅' if ok else '❌'} {tag}{'已通过' if ok else '未通过'}")
     return ok
 
 def handle_turnstile(sb) -> bool:
-    print("🛡️ 处理 Turnstile 验证...")
+    logger.info("🛡️ 处理 Turnstile 验证...")
     return solve_turnstile(sb, timeout=90, tag="Turnstile", first_wait=8)
     
 # 获取当前出口ip
@@ -300,8 +303,26 @@ def format_countdown(countdown_str: str) -> str:
     except:
         return countdown_str
 
+# 从文本中提取倒计时，兼容 "Renew in 04:12:33"、"04:12:33后可续期"、"4小时12分" 等格式
+def extract_countdown(text: str):
+    if not text:
+        return None
+    m = re.search(r"\b(\d{1,2}:\d{2}:\d{2})\b", text)
+    if m:
+        return m.group(1)
+    m = re.search(r"(\d+)\s*小时\s*(?:(\d+)\s*分钟)?", text)
+    if m:
+        return f"{int(m.group(1)):02d}:{int(m.group(2) or 0):02d}:00"
+    m = re.search(r"(\d+)\s*分钟", text)
+    if m:
+        return f"00:{int(m.group(1)):02d}:00"
+    return None
+
 # 归一化日期为 YYYY/MM/DD
 def normalize_date(date_str: str) -> str:
+    m = re.match(r"(\d{4})年(\d{1,2})月(\d{1,2})日", date_str)
+    if m:
+        return f"{m.group(1)}/{int(m.group(2)):02d}/{int(m.group(3)):02d}"
     parts = date_str.split('/')
     if len(parts) == 3:
         if len(parts[2]) == 4:   # MM/DD/YYYY
@@ -313,7 +334,7 @@ def normalize_date(date_str: str) -> str:
 DATE_RE = r"(\d{4}/\d{1,2}/\d{1,2}|\d{1,2}/\d{1,2}/\d{4})"
 
 # 获取过期日期
-DATE_RE = r"(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2})"
+DATE_RE = r"(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}|\d{1,2}/\d{1,2}/\d{4}|\d{4}-\d{2}-\d{2}|\d{4}年\d{1,2}月\d{1,2}日)"
 def extract_expiry_date(page_source: str) -> str:
     patterns = [
         r"[Ee]xpires\s*[:\-]?\s*" + DATE_RE,   # 优先匹配包含 "Expires" 的
@@ -342,62 +363,69 @@ def get_expiry_from_dom(sb) -> str:
 
 # 主流程
 def main():
-    print("#" * 25)
-    print("   Bot-hosting 自动续期")
-    print("#" * 25)
+    logger.info("#" * 25)
+    logger.info("   Bot-hosting 自动续期")
+    logger.info("#" * 25)
 
     IS_PROXY = os.environ.get("IS_PROXY", "false").lower() == "true"
     PROXY_SERVER = os.environ.get("PROXY_SERVER", "").strip() or "http://127.0.0.1:1080"
     HEADLESS = os.environ.get("HEADLESS", "false").lower() == "true" 
 
+    chrome_bin = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        ".venv", "Lib", "site-packages", "seleniumbase", "drivers",
+        "chrome-win64", "chrome.exe",
+    )
     sb_kwargs = {"uc": True, "headless": HEADLESS, "locale_code": "en-US"}
+    if os.path.exists(chrome_bin):
+        sb_kwargs["binary_location"] = chrome_bin
 
     if IS_PROXY:
-        print(f"🔗 挂载代理: {PROXY_SERVER}")
+        logger.info(f"🔗 挂载代理: {PROXY_SERVER}")
         sb_kwargs["proxy"] = PROXY_SERVER
     else:
-        print("🍭 未使用代理，直连访问")
+        logger.info("🍭 未使用代理，直连访问")
 
     with SB(**sb_kwargs) as sb:
         try:
             ip = get_current_ip(PROXY_SERVER if IS_PROXY else "")
-            print(f"📍 当前出口IP: {ip}")
+            logger.info(f"📍 当前出口IP: {ip}")
         except Exception as e:
-            print(f"⚠️ 获取出口 IP 失败: {e}")
+            logger.info(f"⚠️ 获取出口 IP 失败: {e}")
 
         login_ok = False
 
         # 账号密码登录（密码不过期，唯一登录方式；整段兜异常，失败只标记 login_ok=False 走统一失败通知）
         if EMAIL and PASSWORD:
-            print("🚀 启动浏览器...")
+            logger.info("🚀 启动浏览器...")
             try:
-                print(f"🌐 访问 {BASE_URL}/login")
+                logger.info(f"🌐 访问 {BASE_URL}/login")
                 sb.open(f"{BASE_URL}/login")
                 sb.wait_for_ready_state_complete()
                 sb.sleep(3)
                 sb.click('button[type="submit"]') # 点击 Continue with email 按钮
                 sb.sleep(12)  # 等待页面加载
-                print(f"📧 填写邮箱...")
+                logger.info(f"📧 填写邮箱...")
                 sb.input('input[type="email"]', EMAIL)
                 sb.sleep(1)
-                print(f"🔑 填写密码...")
+                logger.info(f"🔑 填写密码...")
                 sb.input('input[type="password"]', PASSWORD)
                 sb.sleep(3)
 
                 if wait_turnstile_present(sb):
                     if not handle_turnstile(sb):
-                        print("❌ 登录界面的 Turnstile 验证失败，尝试兜底点击...")
+                        logger.info("❌ 登录界面的 Turnstile 验证失败，尝试兜底点击...")
                         try:
                             sb.cdp.click_captcha()  # 再次尝试点击 Turnstile 验证
                             sb.sleep(4)
                         except Exception as e:
-                            print(f"⚠️ 兜底点击失败: {e}")
+                            logger.info(f"⚠️ 兜底点击失败: {e}")
                         # sb.save_screenshot("turnstile_failed.png")
                 else:
-                    print("ℹ️ 未检测到 Turnstile")
+                    logger.info("ℹ️ 未检测到 Turnstile")
                 sb.sleep(1)
                 sb.click('button[type="submit"]') # 点击登录按钮
-                print("🖱️ 提交登录按钮")
+                logger.info("🖱️ 提交登录按钮")
                 sb.sleep(6)  # 等待页面加载
                 sb.wait_for_ready_state_complete()
                 sb.open(f"{BASE_URL}/dash/billings")
@@ -405,15 +433,15 @@ def main():
                 sb.sleep(3)
                 current_url = sb.get_current_url()
                 current_title = sb.get_title()
-                print(f"📝 当前URL: {current_url}, Title: {current_title}")
+                logger.info(f"📝 当前URL: {current_url}, Title: {current_title}")
 
                 if "/dash/billings" in current_url and "/login" not in current_url and "error=" not in current_url:
                     login_ok = True
-                    print("✅ Password 登录成功,当前已到达账单页")
+                    logger.info("✅ Password 登录成功,当前已到达账单页")
                 else:
-                    print(f"❌ Password 登录后仍未到达账单页，当前URL: {current_url}")
+                    logger.info(f"❌ Password 登录后仍未到达账单页，当前URL: {current_url}")
             except Exception as e:
-                    print(f"❌ Password 登录过程异常: {type(e).__name__}: {str(e)[:150]}")
+                    logger.info(f"❌ Password 登录过程异常: {type(e).__name__}: {str(e)[:150]}")
 
         if not login_ok:
             send_telegram_message(format_notification("❌ 登录失败", error="Password 登录失败"))
@@ -427,45 +455,53 @@ def main():
             page_source = sb.get_page_source()
         current_expiry = get_expiry_from_dom(sb) or extract_expiry_date(page_source)
         if current_expiry:
-            print(f"📅 当前到期日期: {current_expiry}")
+            logger.info(f"📅 当前到期日期: {current_expiry}")
         else:
-            print("⚠️ 未能提取当前到期日期")
+            logger.info("⚠️ 未能提取当前到期日期")
 
-        # 寻找外部续期按钮
+        # 寻找外部续期按钮（兼容中英文：按 class 定位，文本+title 做关键词匹配）
         outer_renew_selector = None
         countdown_text = None
         possible_selectors = [
-            'type:button("Renew free plan")',
-            'button:contains("Renew free plan")',
             '[class*="btn btn-primary btn-sm"]',
+            'button.btn-primary.btn-sm',
+            'button:contains("Renew free plan")',
+            'button:contains("续期")',
         ]
+        renew_keywords = ("renew", "续期", "延长")
 
         for selector in possible_selectors:
             try:
-                if sb.is_element_visible(selector):
-                    button_text = sb.get_text(selector)
-                    # "Renew in HH:MM:SS" / "Renewal cooldown HH:MM:SS" 都表示冷却中, 时间为距可续期的剩余时长
-                    match = re.search(r"(?:Renew in|Renewal cooldown)\s+(\d{1,2}:\d{2}:\d{2})", button_text, re.I)
-                    if match:
-                        countdown_text = match.group(1)
-                        print(f"⏳ 续期冷却中, 未到续期时间: '{button_text}'")
-                        break
-                    elif "Renew" in button_text:
-                        outer_renew_selector = selector
-                        print(f"✅ 续期按钮可用: '{button_text}'")
-                        break
-            except Exception as e:
+                if not sb.is_element_visible(selector):
+                    continue
+                button_text = sb.get_text(selector) or ""
+                # 倒计时只从可见文本提取，title 里的 "延长 4 天" 不是冷却时间
+                countdown_text = extract_countdown(button_text)
+                if countdown_text:
+                    logger.info(f"⏳ 续期冷却中, 未到续期时间: '{button_text.strip()}'")
+                    break
+                # 关键词匹配时带上 title（如 "将你的 Free 套餐延长 4 天"）
+                try:
+                    title = sb.get_attribute(selector, "title") or ""
+                except Exception:
+                    title = ""
+                haystack = f"{button_text} {title}".lower()
+                if any(k in haystack for k in renew_keywords):
+                    outer_renew_selector = selector
+                    logger.info(f"✅ 续期按钮可用: '{(button_text + ' ' + title).strip()}'")
+                    break
+            except Exception:
                 pass
 
         # 点击外部续期按钮等待弹窗
         if outer_renew_selector:
-            print("🔄 点击外部续期按钮，等待验证窗口...")
+            logger.info("🔄 点击外部续期按钮，等待验证窗口...")
             try:
                 sb.sleep(2)
                 sb.click(outer_renew_selector)
                 sb.sleep(15)  # 等待模态框加载，可能因网络因素加载慢
             except Exception as e:
-                print(f"❌ 点击外部按钮失败: {e}")
+                logger.info(f"❌ 点击外部按钮失败: {e}")
                 send_telegram_message(format_notification("❌ 续期失败", error="点击外部续期按钮出错"))
                 return
 
@@ -474,24 +510,24 @@ def main():
             if wait_turnstile_present(sb):
                 turnstile_passed = handle_turnstile(sb)
                 if not turnstile_passed:
-                    print("❌ Turnstile 验证失败，尝试兜底点击...")
+                    logger.info("❌ Turnstile 验证失败，尝试兜底点击...")
                     try:
                         sb.cdp.click_captcha()  # 再次尝试点击 Turnstile 验证
                         sb.sleep(4)
                         turnstile_passed = bool(turnstile_token(sb))
                     except Exception as e:
-                        print(f"⚠️ 兜底点击失败: {e}")
+                        logger.info(f"⚠️ 兜底点击失败: {e}")
                     # sb.save_screenshot("turnstile_failed.png")
             else:
-                print("ℹ️ 未检测到 Turnstile")
+                logger.info("ℹ️ 未检测到 Turnstile")
 
             if not turnstile_passed:
-                print("❌ Turnstile 验证最终未通过，脚本退出")
+                logger.info("❌ Turnstile 验证最终未通过，脚本退出")
                 send_telegram_message(format_notification("❌ 续期失败", error="Turnstile 验证未通过"))
                 return
 
             # 点击续期按钮
-            print("⏳ 等待续期按钮可用并点击...")
+            logger.info("⏳ 等待续期按钮可用并点击...")
             time.sleep(5) 
 
             modal_button_clicked = False
@@ -499,13 +535,13 @@ def main():
                 selector = 'div[role="dialog"] button.btn-primary' 
                 sb.click(selector, timeout=8)
                 modal_button_clicked = True
-                print("✅ 已点击续期按钮")
+                logger.info("✅ 已点击续期按钮")
             except Exception as e:
-                print(f"续期按钮点击失败: {e}")
+                logger.info(f"续期按钮点击失败: {e}")
 
             sb.sleep(5)
             sb.refresh()
-            print("⏳ 等待新的过期时间...")
+            logger.info("⏳ 等待新的过期时间...")
             sb.wait_for_ready_state_complete()
             sb.sleep(3)
 
@@ -515,12 +551,29 @@ def main():
             except Exception:
                 new_page_text = sb.get_page_source()
             new_expiry = get_expiry_from_dom(sb) or extract_expiry_date(new_page_text)
-            new_match = re.search(r"(?:Renewal cooldown|Renew in)\s+(\d{1,2}:\d{2}:\d{2})", new_page_text)
-            if new_match:
-                new_countdown = new_match.group(1)
-                print(f"✅ 续期成功！新的倒计时: {new_countdown}")
+            # 重新读取续期按钮文本提取冷却倒计时（兼容中英文）
+            new_countdown = None
+            for selector in possible_selectors:
+                try:
+                    if sb.is_element_visible(selector):
+                        t = sb.get_text(selector) or ""
+                        new_countdown = extract_countdown(t)
+                        if new_countdown:
+                            break
+                except Exception:
+                    pass
+            if not new_countdown:
+                # 兜底：页面文本中"冷却/Renew"关键词附近的时间
+                m2 = re.search(
+                    r"(?:Renewal cooldown|Renew in|冷却|后可续期)[^\d]{0,20}"
+                    r"(\d{1,2}:\d{2}:\d{2}|\d+\s*小时\s*\d*\s*分钟?)",
+                    new_page_text, re.I)
+                if m2:
+                    new_countdown = extract_countdown(m2.group(1))
+            if new_countdown:
+                logger.info(f"✅ 续期成功！新的倒计时: {new_countdown}")
                 if new_expiry:
-                    print(f"📅 新的到期日期: {new_expiry}")
+                    logger.info(f"📅 新的到期日期: {new_expiry}")
                 send_telegram_message(
                     format_notification(
                         "✅ 续期成功",
@@ -530,7 +583,7 @@ def main():
                 )
             else:
                 if new_expiry and new_expiry != current_expiry:
-                    print(f"✅ 续期成功，到期日期已更新为: {new_expiry}")
+                    logger.info(f"✅ 续期成功，到期日期已更新为: {new_expiry}")
                     send_telegram_message(
                         format_notification(
                             "✅ 续期成功",
@@ -539,7 +592,7 @@ def main():
                         )
                     )
                 else:
-                    print("⚠️ 续期结果未知，到期日期未变化，请手动检查")
+                    logger.info("⚠️ 续期结果未知，到期日期未变化，请手动检查")
                     send_telegram_message(
                         format_notification(
                             "⚠️ 续期可能未成功",
@@ -551,7 +604,7 @@ def main():
         else:
             if countdown_text:
                 friendly = format_countdown(countdown_text)
-                print(f"⏳ 未到续期时间，倒计时: {countdown_text} ({friendly})")
+                logger.info(f"⏳ 未到续期时间，倒计时: {countdown_text} ({friendly})")
                 send_telegram_message(
                     format_notification(
                         "⏳ 未到续期时间",
@@ -560,7 +613,7 @@ def main():
                     )
                 )
             else:
-                print("ℹ️ 未找到续期按钮或倒计时，状态未知")
+                logger.info("ℹ️ 未找到续期按钮或倒计时，状态未知")
                 send_telegram_message(
                     format_notification(
                         "ℹ️ 无需续期",
@@ -569,7 +622,7 @@ def main():
                     )
                 )
 
-        print("🏁 脚本执行完毕")
+        logger.info("🏁 脚本执行完毕")
 
 if __name__ == "__main__":
     main()
