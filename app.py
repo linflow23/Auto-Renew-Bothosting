@@ -393,6 +393,59 @@ def diag_expiry(sb):
     except Exception as e:
         logger.info(f"   [expiry-diag] page_text scan failed: {e}")
 
+# 检查续期结果：返回 (新到期日期, 新冷却倒计时)
+def check_renewal_result(sb, selectors):
+    try:
+        page_text = sb.get_page_text() + "\n" + sb.get_page_source()
+    except Exception:
+        page_text = sb.get_page_source()
+    new_expiry = get_expiry_from_dom(sb) or extract_expiry_date(page_text)
+    new_countdown = None
+    for selector in selectors:
+        try:
+            if sb.is_element_visible(selector):
+                new_countdown = extract_countdown(sb.get_text(selector) or "")
+                if new_countdown:
+                    break
+        except Exception:
+            pass
+    if not new_countdown:
+        # 兜底：页面文本中"冷却/Renew"关键词附近的时间
+        m2 = re.search(
+            r"(?:Renewal cooldown|Renew in|冷却|后可续期)[^\d]{0,20}"
+            r"(\d{1,2}:\d{2}:\d{2}|\d+\s*小时\s*\d*\s*分钟?)",
+            page_text, re.I)
+        if m2:
+            new_countdown = extract_countdown(m2.group(1))
+    return new_expiry, new_countdown
+
+# 续期失败时 dump 弹窗/报错信息
+RENEW_DIAG_JS = """
+var out = [];
+var dlgs = document.querySelectorAll('div[role="dialog"], [class*="modal"], [class*="Modal"]');
+out.push('dialogs: ' + dlgs.length);
+for (var i = 0; i < Math.min(dlgs.length, 5); i++) {
+    out.push('--- dialog ' + i + ': ' + (dlgs[i].textContent || '').trim().slice(0, 300));
+}
+var errs = document.querySelectorAll('[class*="alert"], [class*="error"], [class*="Error"], [class*="toast"], [class*="Toast"], [class*="swal"]');
+out.push('alerts/errors: ' + errs.length);
+for (var j = 0; j < Math.min(errs.length, 8); j++) {
+    var r = errs[j].getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+        out.push('--- ' + errs[j].className + ': ' + (errs[j].textContent || '').trim().slice(0, 200));
+    }
+}
+return out.join('\\n');
+"""
+
+def diag_renew(sb):
+    try:
+        snap = sb.execute_script(RENEW_DIAG_JS)
+    except Exception as e:
+        snap = f"execute_script failed: {e}"
+    for line in str(snap).splitlines():
+        logger.info("   [renew-diag] " + line)
+
 # 主流程
 def main():
     logger.info("#" * 25)
@@ -563,46 +616,41 @@ def main():
             logger.info("⏳ 等待续期按钮可用并点击...")
             time.sleep(5) 
 
-            modal_button_clicked = False
             try:
                 selector = 'div[role="dialog"] button.btn-primary' 
                 sb.click(selector, timeout=8)
-                modal_button_clicked = True
                 logger.info("✅ 已点击续期按钮")
             except Exception as e:
                 logger.info(f"续期按钮点击失败: {e}")
 
-            sb.sleep(5)
-            sb.refresh()
-            logger.info("⏳ 等待新的过期时间...")
-            sb.wait_for_ready_state_complete()
-            sb.sleep(3)
+            # 轮询等待续期生效（最多 90 秒，每 5 秒检查一次）
+            logger.info("⏳ 等待续期结果（最多 90 秒）...")
+            new_expiry = new_countdown = None
+            renewed = False
+            deadline = time.time() + 90
+            while time.time() < deadline:
+                sb.sleep(5)
+                new_expiry, new_countdown = check_renewal_result(sb, possible_selectors)
+                renewed = bool(new_countdown) or (new_expiry is not None and new_expiry != current_expiry)
+                if renewed:
+                    break
+                logger.info(f"   ...仍在等待 ({int(90 - (deadline - time.time()))}s)")
 
-            # 提取新的到期日期和倒计时
-            try:
-                new_page_text = sb.get_page_text() + "\n" + sb.get_page_source()
-            except Exception:
-                new_page_text = sb.get_page_source()
-            new_expiry = get_expiry_from_dom(sb) or extract_expiry_date(new_page_text)
-            # 重新读取续期按钮文本提取冷却倒计时（兼容中英文）
-            new_countdown = None
-            for selector in possible_selectors:
+            if not renewed:
+                # 轮询超时：刷新页面再查一次兜底
+                logger.info("⏳ 轮询超时，刷新页面再确认一次...")
                 try:
-                    if sb.is_element_visible(selector):
-                        t = sb.get_text(selector) or ""
-                        new_countdown = extract_countdown(t)
-                        if new_countdown:
-                            break
-                except Exception:
-                    pass
-            if not new_countdown:
-                # 兜底：页面文本中"冷却/Renew"关键词附近的时间
-                m2 = re.search(
-                    r"(?:Renewal cooldown|Renew in|冷却|后可续期)[^\d]{0,20}"
-                    r"(\d{1,2}:\d{2}:\d{2}|\d+\s*小时\s*\d*\s*分钟?)",
-                    new_page_text, re.I)
-                if m2:
-                    new_countdown = extract_countdown(m2.group(1))
+                    sb.refresh()
+                    sb.wait_for_ready_state_complete()
+                    sb.sleep(3)
+                    new_expiry, new_countdown = check_renewal_result(sb, possible_selectors)
+                    renewed = bool(new_countdown) or (new_expiry is not None and new_expiry != current_expiry)
+                except Exception as e:
+                    logger.info(f"⚠️ 兜底刷新失败: {e}")
+
+            if not renewed:
+                diag_renew(sb)
+
             if new_countdown:
                 logger.info(f"✅ 续期成功！新的倒计时: {new_countdown}")
                 if new_expiry:
