@@ -41,7 +41,7 @@ jobs:
           ACCOUNTS: ${{ secrets.ACCOUNTS }}
           ACCOUNT_INTERVAL: ${{ vars.ACCOUNT_INTERVAL }}
         run: |
-          xvfb-run --auto-servernum python3 app.py
+          xvfb-run --auto-servernum python3 main.py
 
       - name: 🧽 清理进程和临时文件
         if: always()

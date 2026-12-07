@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""noblehost.cc (game.noblehost.cc) 站点适配器"""
+
+import os, re, time
+from core import *
+
+SITE_NAME = "NobleHost"
+BASE = "https://game.noblehost.cc"
+LOGIN_URL = f"{BASE}/login"
+
+# 只在剩余时间 <= 该值(小时)时才执行续期, 默认最后 24 小时
+RENEW_WITHIN_HOURS = float(os.environ.get("RENEW_WITHIN_HOURS", "24") or 24)
+
+def parse_badge_hours(text):
+    """解析倒计时徽章 '6d 23h 51m' / '23h 59m' / '59m' 为剩余小时数"""
+    if not text:
+        return None
+    d = re.search(r"(\d+)\s*d", text)
+    h = re.search(r"(\d+)\s*h", text)
+    m = re.search(r"(\d+)\s*m", text)
+    if not (d or h or m):
+        return None
+    return (int(d.group(1)) if d else 0) * 24 + (int(h.group(1)) if h else 0) + (int(m.group(1)) if m else 0) / 60
+
+TS_DEBUG_JS = """
+var out = [];
+var el = document.querySelector('#turnstile-renew-server');
+out.push('tsContainer=' + (el ? el.innerHTML.slice(0, 900) : 'none'));
+out.push('typeofTurnstile=' + typeof window.turnstile);
+var ifr = document.querySelectorAll('iframe');
+out.push('iframes=' + ifr.length);
+for (var i = 0; i < ifr.length; i++) out.push('  iframe[' + i + '] ' + (ifr[i].src || '(no src)').slice(0, 140));
+try {
+    var res = performance.getEntriesByType('resource').filter(function (r) { return /cloudflare|turnstile|challenge/i.test(r.name); });
+    out.push('cfResources=' + res.length);
+    for (var j = 0; j < res.length && j < 10; j++) out.push('  ' + res[j].name.slice(0, 110) + ' dur=' + Math.round(res[j].duration) + 'ms size=' + res[j].transferSize);
+} catch (e) { out.push('perfErr=' + e); }
+var inp = document.querySelector('input[name="cf-turnstile-response"]');
+out.push('tokenInput=' + (inp ? (inp.value ? 'HAS_VALUE len=' + inp.value.length : 'empty') : 'none'));
+return out.join('\\n');
+"""
+
+def dump_ts_debug(sb, tag="ts-debug"):
+    snap = js(sb, TS_DEBUG_JS, "")
+    for line in str(snap).splitlines():
+        logger.info(f"   [{tag}] " + line)
+
+IFRAME_PRESENT_JS = "return !!document.querySelector('iframe[src*=\"challenges.cloudflare\"], iframe[src*=\"turnstile\"]');"
+TURNSTILE_RESET_JS = "try { if (window.turnstile && turnstile.reset) { turnstile.reset(); return 'reset-ok'; } return 'no-api'; } catch(e) { return 'err:' + e; }"
+
+# 续期成功提示（toast/alert 中含 renew/success 的可见文本）
+SUCCESS_TOAST_JS = """
+var els = document.querySelectorAll('[class*="toast"], [class*="alert"], [class*="success"], [class*="notification"], [role="alert"]');
+for (var i = 0; i < els.length; i++) {
+    var r = els[i].getBoundingClientRect();
+    var t = (els[i].textContent || '').trim();
+    if (r.width > 0 && r.height > 0 && t && /renew|success|extended/i.test(t)) return t.slice(0, 200);
+}
+return '';
+"""
+
+def confirm_renewed(sb, countdown_before):
+    """二次确认续期是否生效: 倒计时变化 或 出现成功 toast。
+    返回 (是否成功, 说明文本)"""
+    sb.sleep(3)
+    now = get_countdown(sb)
+    if now and now != countdown_before:
+        return True, f"倒计时已重置 {countdown_before} -> {now}"
+    toast = js(sb, SUCCESS_TOAST_JS, "")
+    if toast:
+        return True, f"成功提示: {toast}"
+    return False, now or countdown_before or "未知"
+
+def login(sb, acct) -> bool:
+    username = acct.get("email") or acct.get("username") or ""
+    password = acct.get("password", "")
+    logger.info(f"🌐 访问 {LOGIN_URL}")
+    sb.open(LOGIN_URL)
+    sb.wait_for_ready_state_complete()
+    sb.sleep(4)
+    sb.input('#username', username)
+    sb.input('#password', password)
+    if wait_turnstile_present(sb, timeout=5):
+        logger.info("🛡️ 登录 Turnstile 验证...")
+        if not handle_turnstile(sb):
+            logger.info("❌ Turnstile 未通过")
+            return False
+    for sel in ['button[type="submit"]', 'button:contains("Sign In")', 'button:contains("Login")']:
+        try:
+            if sb.is_element_visible(sel):
+                sb.click(sel)
+                break
+        except Exception:
+            pass
+    sb.sleep(10)
+    sb.wait_for_ready_state_complete()
+    url = sb.get_current_url()
+    logger.info(f"📝 登录后URL: {url}")
+    return "/login" not in url
+
+def get_countdown(sb):
+    """读取 #my-servers 里的到期倒计时徽章（如 '6d 23h 55m'）"""
+    return js(sb, """
+        var root = document.getElementById('my-servers');
+        if (!root) return null;
+        var badges = root.querySelectorAll('.status-badge, [title*="Expiration"], [title*="expir"]');
+        for (var i = 0; i < badges.length; i++) {
+            var t = (badges[i].textContent || '').trim();
+            if (/\\d+\\s*[dhms]/i.test(t) || /expir/i.test(badges[i].title || '')) return t;
+        }
+        var all = root.querySelectorAll('span, div, td');
+        for (var j = 0; j < all.length; j++) {
+            var tx = (all[j].textContent || '').trim();
+            if (/^\\d+[dhms]\\s+\\d+[dhms]/i.test(tx)) return tx;
+        }
+        return null;
+    """, None)
+
+def click_renew(sb):
+    """点击 #my-servers 内的 Renew 按钮：优先真实点击(可信事件)，失败退回 JS click"""
+    for sel in ['#my-servers button:contains("Renew")', '#my-servers button.btn-outline']:
+        try:
+            if sb.is_element_visible(sel):
+                sb.scroll_into_view(sel)
+                sb.sleep(1)
+                sb.click(sel, timeout=5)
+                return f"real-click: {sel}"
+        except Exception as e:
+            logger.info(f"   real-click {sel} 失败: {type(e).__name__}")
+    return js(sb, """
+        var root = document.getElementById('my-servers');
+        if (!root) return 'no-root';
+        var btns = root.querySelectorAll('button, a, [role="button"]');
+        for (var i = 0; i < btns.length; i++) {
+            var t = (btns[i].textContent || '').trim().toLowerCase();
+            if (t === 'renew' || t.includes('renew')) {
+                btns[i].scrollIntoView({block: 'center'});
+                btns[i].click();
+                return 'js-click: ' + btns[i].textContent.trim();
+            }
+        }
+        return 'not-found';
+    """, "")
+
+def renew_flow(sb, acct):
+    sb.sleep(3)
+    countdown_before = get_countdown(sb)
+    logger.info(f"⏳ 当前倒计时: {countdown_before}")
+    if not countdown_before:
+        logger.info("⚠️ 未找到倒计时徽章")
+        diag_renew(sb)
+        notify(SITE_NAME, acct, "⚠️ 状态未知", error="未找到到期倒计时")
+        return
+
+    # 续期窗口判断: 剩余时间超过阈值则跳过, 避免每天无谓地过 Turnstile
+    hours_left = parse_badge_hours(countdown_before)
+    if hours_left is not None and hours_left > RENEW_WITHIN_HOURS:
+        logger.info(f"⏳ 剩余 {countdown_before} (~{hours_left:.1f}h) > {RENEW_WITHIN_HOURS}h, 未到续期窗口, 跳过")
+        notify(SITE_NAME, acct, "⏳ 未到续期窗口",
+               extra=f"剩余 {countdown_before}，{RENEW_WITHIN_HOURS}h 内才续期",
+               expiry=countdown_before)
+        return
+
+    logger.info("🔄 点击 Renew 按钮...")
+    result = click_renew(sb)
+    logger.info(f"   Renew 点击结果: {result}")
+
+    # 弹窗 Turnstile: CF challenge 可能卡住不注入 iframe, 等 iframe/token;
+    # 60s/100s 两次无响应则 reset 强制重试
+    for i in range(24):
+        sb.sleep(5)
+        if js(sb, IFRAME_PRESENT_JS, False):
+            break
+        if turnstile_token(sb):
+            break
+        if i in (11, 17):
+            r = js(sb, TURNSTILE_RESET_JS, "")
+            logger.info(f"   [renew-ts] turnstile.reset -> {r}")
+    sb.wait_for_ready_state_complete()
+    dump_ts_debug(sb, "after-renew-click")
+
+    # 弹窗内 Turnstile 验证(通过后站点自动提交, 无需确认按钮)
+    # 注意: token 读不到不代表失败——弹窗可能已关闭(续期完成后 input 被移除), 统一走下面的结果确认
+    if wait_turnstile_present(sb, timeout=8):
+        logger.info("🛡️ 弹窗 Turnstile 验证...")
+        if not handle_turnstile(sb):
+            logger.info("❌ Turnstile token 未获取到, 继续轮询确认实际结果...")
+            dump_ts_debug(sb, "turnstile-fail")
+    else:
+        logger.info("ℹ️ 弹窗未检测到 Turnstile")
+
+    # 轮询等待倒计时变化/重置（最多 60 秒）
+    deadline = time.time() + 60
+    renewed = False
+    last_countdown = countdown_before
+    while time.time() < deadline:
+        sb.sleep(5)
+        now = get_countdown(sb)
+        if now:
+            last_countdown = now
+        if now and now != countdown_before:
+            renewed = True
+            logger.info(f"✅ 续期成功! 新倒计时: {now}")
+            break
+        toast = js(sb, SUCCESS_TOAST_JS, "")
+        if toast:
+            renewed = True
+            logger.info(f"✅ 续期成功! 提示: {toast}")
+            break
+    if not renewed:
+        # 轮询超时或 Turnstile 未取到 token: 检查成功 toast + 最终倒计时
+        ok2, detail = confirm_renewed(sb, countdown_before)
+        renewed = ok2
+        last_countdown = get_countdown(sb) or last_countdown
+        logger.info(f"   二次确认: {'✅ ' + detail if ok2 else '❌ ' + detail}")
+
+    if renewed:
+        notify(SITE_NAME, acct, "✅ 续期成功",
+               extra="服务器已续期 7 天",
+               expiry=f"剩余 {last_countdown}")
+    else:
+        diag_renew(sb)
+        notify(SITE_NAME, acct, "⚠️ 续期可能未成功",
+               extra="请登录后台检查",
+               expiry=last_countdown)
+    logger.info("🏁 执行完毕")
+
+def logout(sb):
+    logger.info("🚪 执行登出...")
+    try:
+        generic_logout(sb, SITE_NAME)
+    except Exception as e:
+        logger.info(f"⚠️ 登出异常: {e}")
+
+def run(sb, acct):
+    """完整流程: 登录 -> 续期 -> 登出(无论成败)"""
+    logger.info("#" * 25)
+    logger.info(f"   {SITE_NAME} 自动续期")
+    logger.info("#" * 25)
+    try:
+        ok = login(sb, acct)
+        if not ok:
+            logger.info("🔁 登录失败，重试一次...")
+            sb.open(LOGIN_URL)
+            sb.sleep(3)
+            ok = login(sb, acct)
+        if not ok:
+            notify(SITE_NAME, acct, "❌ 登录失败", error="登录失败")
+            return
+        renew_flow(sb, acct)
+    finally:
+        logout(sb)
