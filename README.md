@@ -1,33 +1,11 @@
 ## 🚀 多站点自动续期（GitHub Actions / 本地）
 
-基于 SeleniumBase + Cloudflare Turnstile 自动点击验证的续期脚本，当前支持：
-
 | 站点 | 地址 | 说明 |
 |---|---|---|
 | Bot-hosting | https://bot-hosting.net | 邮箱+密码登录，到期日+冷却机制 |
 | NobleHost | https://game.noblehost.cc | 用户名+密码登录，倒计时徽章，最后 24h 才续期 |
 
 ⚠️ 有 CF 验证盾，太垃圾的机房节点可能过不了，建议用稍微干净点的节点（住宅 IP 通过率最高）。
-
-━━━━━━━━━━━━━━━━━━━━━━
-
-### 📁 项目结构
-
-```
-main.py            编排入口: 读 ACCOUNTS → 按 site 分发 → 逐账号执行 + 间隔
-core/              验证核心层
-  browser.py       SB 浏览器工厂 (uc模式) / JS执行 / 出口IP
-  turnstile.py     Cloudflare Turnstile (token/坐标/真实点击/轮询)
-  notify.py        Telegram 通知 / 账号掩码
-  accounts.py      ACCOUNTS 解析
-  utils.py         倒计时/日期/续期诊断/通用登出
-sites/             站点适配器 (登录/续期流程/成功判定/登出各自独立)
-  bothosting.py
-  noblehost.py
-setup_proxy.sh     sing-box 本地代理 (解析 NODE_LINK 节点链接)
-```
-
-新增站点 = 在 `sites/` 加一个适配器并在 `sites/__init__.py` 注册。
 
 ━━━━━━━━━━━━━━━━━━━━━━
 
@@ -38,7 +16,7 @@ setup_proxy.sh     sing-box 本地代理 (解析 NODE_LINK 节点链接)
 ```json
 [
   {"site": "bothosting", "email": "a@gmail.com", "password": "密码1"},
-  {"site": "noblehost", "username": "LinFlow", "password": "密码2"}
+  {"site": "noblehost", "username": "用户名", "password": "密码2"}
 ]
 ```
 

@@ -15,7 +15,7 @@ def send_telegram_message(message: str):
         requests.post(url, json={"chat_id": TG_CHAT_ID, "text": message}, timeout=10)
         logger.info("✅ Telegram 通知已发送")
     except Exception as e:
-        logger.info(f"❌ Telegram 发送失败: {e}")
+        logger.info(f"❌ Telegram 发送失败: {type(e).__name__}")
 
 def mask_account(acct) -> str:
     ident = acct.get("email") or acct.get("username") or ""
